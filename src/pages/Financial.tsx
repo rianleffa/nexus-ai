@@ -1,16 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import {
-  DollarSign,
-  TrendingUp,
-  TrendingDown,
   Wallet,
   ArrowUpRight,
   ArrowDownRight,
-  Filter,
   Search,
   Calendar,
-  CreditCard,
-  Building,
   ExternalLink,
   Pencil,
   Trash2,

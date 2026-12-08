@@ -5,13 +5,10 @@ import { formatStatus } from '../utils/status';
 import { formatDateBR, formatTimeBR } from '../utils/dates';
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Users,
   Search,
-  Filter,
   Phone,
   Mail,
   Building,
-  MoreVertical,
   Calendar,
   CheckSquare,
   FileText,
@@ -21,17 +18,13 @@ import {
   Trash2,
   ExternalLink,
   Workflow,
-  CheckCircle2,
-  TrendingUp,
-  Clock,
-  AlertCircle,
 } from 'lucide-react';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { Modal } from '../components/ui/Modal';
 import { ClientStatusSelect } from '../components/ui/ClientStatusSelect';
-import { ClientStatusBadge, Badge, ProjectStatusBadge, TaskPriorityBadge } from '../components/ui/Badge';
+import { ClientStatusBadge, Badge, ProjectStatusBadge } from '../components/ui/Badge';
 import { dataStore } from '../services/dataStore';
 import { Client, ClientStatus } from '../types';
 import { useNotification } from '../contexts/NotificationContext';

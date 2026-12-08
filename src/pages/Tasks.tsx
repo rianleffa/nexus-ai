@@ -2,23 +2,13 @@ import { formatStatus } from '../utils/status';
 import { formatDateBR } from '../utils/dates';
 import React, { useState, useEffect } from 'react';
 import {
-  CheckSquare,
   Search,
-  Filter,
   Kanban,
   List,
-  Calendar,
-  AlertCircle,
   Clock,
   Trash2,
-  CheckCircle2,
-  Tag,
-  ArrowRight,
-  FolderKanban,
-  Users,
 } from 'lucide-react';
 import { Card } from '../components/ui/Card';
-import { Button } from '../components/ui/Button';
 import { TaskPriorityBadge, TaskStatusBadge } from '../components/ui/Badge';
 import { dataStore } from '../services/dataStore';
 import { Task, TaskPriority, TaskStatus } from '../types';
@@ -34,7 +24,6 @@ interface TasksProps {
 export const Tasks: React.FC<TasksProps> = ({
   initialFilter,
   initialTaskId,
-  onNavigate,
 }) => {
   const initialTask = initialTaskId ? dataStore.getTask(initialTaskId) : undefined;
   const [tasks, setTasks] = useState<Task[]>([]);

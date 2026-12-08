@@ -1,5 +1,4 @@
-import { useRef } from 'react';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
@@ -7,7 +6,6 @@ import {
   Clock,
   MapPin,
   Users,
-  Video,
   CheckCircle2,
   Trash2,
   AlertTriangle,
@@ -18,7 +16,6 @@ import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { Modal } from '../components/ui/Modal';
-import { Badge } from '../components/ui/Badge';
 import { dataStore } from '../services/dataStore';
 import { CalendarEvent, CalendarEventType } from '../types';
 import { useNotification } from '../contexts/NotificationContext';
@@ -28,6 +25,23 @@ import { addDaysToLocalDateISO, formatDateBR, formatTimeBR, getSaoPauloDateISO }
 interface CalendarProps {
   initialEventId?: string;
   onNavigate?: (page: string, prompt?: string, params?: Record<string, any>) => void;
+}
+
+function buildMonthGrid(events: CalendarEvent[], year: number, month: number, totalDaysInMonth: number) {
+  const eventsByDate = new Map<string, CalendarEvent[]>();
+  for (const event of events) {
+    if (event.status === 'cancelado') continue;
+    const dayEvents = eventsByDate.get(event.event_date);
+    if (dayEvents) dayEvents.push(event);
+    else eventsByDate.set(event.event_date, [event]);
+  }
+  const padMonth = String(month + 1).padStart(2, '0');
+  return Array.from({ length: totalDaysInMonth }, (_, index) => {
+    const day = index + 1;
+    const padDay = String(day).padStart(2, '0');
+    const dateStr = `${year}-${padMonth}-${padDay}`;
+    return { day, dateStr, events: eventsByDate.get(dateStr) ?? [] };
+  });
 }
 
 export const Calendar: React.FC<CalendarProps> = ({ initialEventId, onNavigate }) => {
@@ -93,7 +107,8 @@ export const Calendar: React.FC<CalendarProps> = ({ initialEventId, onNavigate }
       eventDate,
       startTime,
       Number(duration) || 60,
-      editingEvent ? editingEvent.id : undefined
+      editingEvent?.id,
+      events
     );
   }, [eventDate, startTime, duration, editingEvent, events]);
 
@@ -229,25 +244,17 @@ export const Calendar: React.FC<CalendarProps> = ({ initialEventId, onNavigate }
   ];
   const currentMonthName = monthNames[month];
 
-  const totalDaysInMonth = new Date(year, month + 1, 0).getDate();
   const firstDayIndex = new Date(year, month, 1).getDay(); // 0 = Sunday
 
-  const monthGridDays = useMemo(() => {
-    const list = [];
-    const padMonth = String(month + 1).padStart(2, '0');
-
-    for (let day = 1; day <= totalDaysInMonth; day++) {
-      const padDay = String(day).padStart(2, '0');
-      const dateStr = `${year}-${padMonth}-${padDay}`;
-      const dayEvents = events.filter((e) => e.event_date === dateStr && e.status !== 'cancelado');
-      list.push({
-        day,
-        dateStr,
-        events: dayEvents,
-      });
-    }
-    return list;
-  }, [year, month, totalDaysInMonth, events]);
+  const monthGridDays = useMemo(
+    () => {
+      const gridYear = currentDate.getFullYear();
+      const gridMonth = currentDate.getMonth();
+      const days = new Date(gridYear, gridMonth + 1, 0).getDate();
+      return buildMonthGrid(events, gridYear, gridMonth, days);
+    },
+    [events, currentDate]
+  );
 
   const getEventBadgeColor = (type: CalendarEventType) => {
     switch (type) {

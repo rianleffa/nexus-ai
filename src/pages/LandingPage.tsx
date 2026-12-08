@@ -7,8 +7,6 @@ import {
   ShieldCheck,
   ArrowRight,
   Users,
-  Clock,
-  Layers,
 } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 

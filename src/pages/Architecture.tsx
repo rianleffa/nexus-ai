@@ -10,10 +10,8 @@ import {
   Bot,
   User,
   ArrowRight,
-  ArrowDown,
   CheckCircle2,
   XCircle,
-  AlertTriangle,
   Lock,
 } from 'lucide-react';
 import { Card } from '../components/ui/Card';

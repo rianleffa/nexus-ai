@@ -105,7 +105,7 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({
     busyRef.current = true;
 
     const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
+      id: `user-${crypto.randomUUID()}`,
       sender: 'user',
       content: textToSend,
       timestamp: formatTimeBR(new Date()),
@@ -117,12 +117,16 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({
 
     try {
       const response = await AIService.processMessage(textToSend, [...messages, userMsg], initialContextPage);
-      if (response.feedback === 'success' && company?.id) {
-        const remoteData = await supabaseSync.fetchRemoteData(company.id, AbortSignal.timeout(8_000));
-        if (remoteData) dataStore.syncFromRemote(remoteData);
-        else showToast('A ação foi concluída, mas a atualização dos módulos está atrasada.', 'warning');
-      }
       setMessages((prev) => [...prev, response]);
+      if (response.feedback === 'success' && company?.id) {
+        try {
+          const remoteData = await supabaseSync.fetchRemoteData(company.id, AbortSignal.timeout(8_000));
+          if (remoteData) dataStore.syncFromRemote(remoteData);
+          else showToast('A ação foi concluída, mas a atualização dos módulos está atrasada.', 'warning');
+        } catch {
+          showToast('A ação foi concluída, mas a atualização dos módulos está atrasada.', 'warning');
+        }
+      }
 
       if (response.feedback === 'success') {
         confetti({
@@ -136,7 +140,7 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({
       setMessages((prev) => [
         ...prev,
         {
-          id: `err-${Date.now()}`,
+          id: `err-${crypto.randomUUID()}`,
           sender: 'assistant',
           content: error instanceof Error ? error.message : 'Não foi possível concluir a operação. Tente novamente.',
           feedback: 'error',
@@ -234,7 +238,7 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({
     try {
       await Promise.all(pending.map((item) => AIService.cancelConfirmation(item.confirmationToken)));
       setMessages([{
-        id: `new-${Date.now()}`,
+        id: `new-${crypto.randomUUID()}`,
         sender: 'assistant',
         timestamp: formatTimeBR(new Date()),
         content: 'Histórico reiniciado. Como posso ajudar com a gestão da empresa agora?',

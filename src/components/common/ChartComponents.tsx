@@ -8,7 +8,7 @@ interface MonthlyBarProps {
   height?: number;
 }
 
-export const MonthlyComparisonChart: React.FC<MonthlyBarProps> = ({ data, height = 220 }) => {
+export const MonthlyComparisonChart: React.FC<MonthlyBarProps> = ({ data }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   const formatBRL = (val: number) =>
@@ -105,8 +105,8 @@ export const CategoryDonutChart: React.FC<CategoryDonutProps> = ({ categories })
     '#D1D5DB',
   ];
 
-  const entries = Object.entries(categories).filter(([_, val]) => val > 0);
-  const total = entries.reduce((acc, [_, val]) => acc + val, 0);
+  const entries = Object.entries(categories).filter(([, val]) => val > 0);
+  const total = entries.reduce((acc, [, val]) => acc + val, 0);
 
   if (entries.length === 0 || total === 0) {
     return (
@@ -135,7 +135,7 @@ export const CategoryDonutChart: React.FC<CategoryDonutProps> = ({ categories })
             strokeWidth="12"
             className="text-slate-100 dark:text-slate-800"
           />
-          {entries.map(([_, val], i) => {
+          {entries.map(([, val], i) => {
             const ratio = val / total;
             const strokeDasharray = `${ratio * circumference} ${circumference}`;
             const strokeDashoffset = -accumulatedAngle * circumference;

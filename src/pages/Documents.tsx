@@ -7,22 +7,17 @@ import {
   Trash2,
   Eye,
   Folder,
-  Plus,
   File,
-  CheckCircle2,
   FileSpreadsheet,
-  FileCode,
   Image as ImageIcon,
   FolderPlus,
-  Filter,
-  Calendar,
 } from 'lucide-react';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
 import { Modal } from '../components/ui/Modal';
 import { dataStore } from '../services/dataStore';
-import { Document, DocumentCategory } from '../types';
+import { Document } from '../types';
 import { useNotification } from '../contexts/NotificationContext';
 import { useAuth } from '../contexts/AuthContext';
 import { isSupabaseConfigured, supabase } from '../services/supabase';

@@ -865,12 +865,13 @@ class DataStore {
     event_date: string,
     start_time: string,
     duration_minutes: number = 60,
-    excludeId?: string
+    excludeId?: string,
+    events: CalendarEvent[] = this.events
   ): { hasConflict: boolean; conflictingEvent?: CalendarEvent } {
     const startMins = this.timeToMinutes(start_time);
     const endMins = startMins + duration_minutes;
 
-    const activeEvents = this.events.filter(
+    const activeEvents = events.filter(
       (e) => e.event_date === event_date && e.status !== 'cancelado' && e.id !== excludeId
     );
 

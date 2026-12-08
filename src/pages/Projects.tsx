@@ -3,25 +3,14 @@ import { formatDateBR, formatTimeBR } from '../utils/dates';
 import React, { useState, useEffect } from 'react';
 import {
   Calendar,
-  DollarSign,
-  Users,
-  CheckCircle2,
-  Clock,
   ArrowLeft,
   CheckSquare,
-  FileText,
-  Search,
   ExternalLink,
-  Tag,
-  TrendingUp,
-  AlertCircle,
 } from 'lucide-react';
 import { Card } from '../components/ui/Card';
-import { Button } from '../components/ui/Button';
 import { ProjectStatusBadge, TaskPriorityBadge, Badge } from '../components/ui/Badge';
 import { dataStore } from '../services/dataStore';
 import { Project, ProjectStatus } from '../types';
-import { useNotification } from '../contexts/NotificationContext';
 
 interface ProjectsProps {
   initialProjectId?: string;
@@ -35,25 +24,18 @@ export const Projects: React.FC<ProjectsProps> = ({
   onNavigate,
 }) => {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [selectedProject, setSelectedProject] = useState<Project | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(initialProjectId ?? null);
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>(initialFilter || 'all');
-  const { showToast } = useNotification();
 
-
-  const refresh = () => {
-    const list = dataStore.getProjects();
-    setProjects(list);
-    if (initialProjectId && !selectedProject) {
-      const found = list.find((p) => p.id === initialProjectId);
-      if (found) setSelectedProject(found);
-    }
-  };
 
   useEffect(() => {
+    const refresh = () => setProjects(dataStore.getProjects());
+    const unsubscribe = dataStore.subscribe(refresh);
     refresh();
-    const unsub = dataStore.subscribe(refresh);
-    return unsub;
-  }, [initialProjectId]);
+    return unsubscribe;
+  }, []);
+
+  const selectedProject = projects.find((project) => project.id === selectedProjectId);
 
   const filteredProjects = projects.filter(
     (p) => statusFilter === 'all' || p.status === statusFilter
@@ -70,14 +52,6 @@ export const Projects: React.FC<ProjectsProps> = ({
       : Boolean(selectedProject.client_name && e.client_name === selectedProject.client_name))
     : [];
 
-  const projectFinancial = selectedProject
-    ? dataStore.getProjectFinancialSummary(selectedProject.id)
-    : { budget: 0, totalRevenue: 0, totalExpenses: 0, netMargin: 0 };
-
-  const projectDocuments = selectedProject
-    ? dataStore.getDocuments().filter((d) => d.client_id === selectedProject.client_id || (selectedProject.client_name && d.client_name === selectedProject.client_name))
-    : [];
-
   return (
     <div className="space-y-6">
       {selectedProject ? (
@@ -85,7 +59,7 @@ export const Projects: React.FC<ProjectsProps> = ({
         <div className="space-y-6 animate-in fade-in duration-150">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <button
-              onClick={() => setSelectedProject(null)}
+              onClick={() => setSelectedProjectId(null)}
               className="inline-flex items-center gap-2 text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
@@ -246,7 +220,7 @@ export const Projects: React.FC<ProjectsProps> = ({
               <Card
                 key={project.id}
                 hoverable
-                onClick={() => setSelectedProject(project)}
+                onClick={() => setSelectedProjectId(project.id)}
                 className="cursor-pointer space-y-4"
               >
                 <div className="flex items-start justify-between gap-2">

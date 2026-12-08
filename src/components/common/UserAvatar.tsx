@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 
-export function getInitials(name?: string): string {
+function getInitials(name?: string): string {
   if (!name || !name.trim()) return 'U';
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 1) {
@@ -28,7 +28,7 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
   status = 'ativo',
   onClick,
 }) => {
-  const [imageError, setImageError] = useState(false);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string>();
 
   const sizeClasses = {
     xs: 'w-6 h-6 text-[10px]',
@@ -55,7 +55,7 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
   };
 
   const initials = getInitials(name);
-  const hasImage = Boolean(avatarUrl && !imageError);
+  const hasImage = Boolean(avatarUrl && avatarUrl !== failedAvatarUrl);
 
   return (
     <div
@@ -66,7 +66,7 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
         <img
           src={avatarUrl}
           alt={name}
-          onError={() => setImageError(true)}
+          onError={() => setFailedAvatarUrl(avatarUrl)}
           className={`rounded-xl object-cover ring-2 ring-brand-500/20 shadow-xs ${sizeClasses[size]} ${className}`}
         />
       ) : (

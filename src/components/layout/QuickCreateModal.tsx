@@ -113,7 +113,7 @@ export const QuickCreateModal: React.FC<QuickCreateModalProps> = ({
   const [revAmount, setRevAmount] = useState('');
   const [revCategory, setRevCategory] = useState<TransactionCategory>('Serviços');
   const [revDueDate, setRevDueDate] = useState(addDaysToLocalDateISO(1));
-  const [revMethod, setRevMethod] = useState<'pix' | 'boleto' | 'cartao' | 'transferencia'>('pix');
+  const [revMethod] = useState<'pix' | 'boleto' | 'cartao' | 'transferencia'>('pix');
   const [revStatus, setRevStatus] = useState<'pago' | 'pendente'>('pendente');
 
   // 6. Expense Form
@@ -121,7 +121,7 @@ export const QuickCreateModal: React.FC<QuickCreateModalProps> = ({
   const [expAmount, setExpAmount] = useState('');
   const [expCategory, setExpCategory] = useState<TransactionCategory>('Operacional');
   const [expDueDate, setExpDueDate] = useState(addDaysToLocalDateISO(1));
-  const [expMethod, setExpMethod] = useState<'pix' | 'boleto' | 'cartao' | 'transferencia'>('pix');
+  const [expMethod] = useState<'pix' | 'boleto' | 'cartao' | 'transferencia'>('pix');
   const [expStatus, setExpStatus] = useState<'pago' | 'pendente'>('pendente');
 
   // Handlers

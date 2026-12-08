@@ -24,7 +24,7 @@ import { isSupabaseConfigured, supabase } from '../services/supabase';
 import { useTheme } from '../contexts/ThemeContext';
 
 export const Settings: React.FC = () => {
-  const { user, company, updateProfile, updateCompany, saveCompany, changePassword, uploadAvatar, removeAvatar, uploadCompanyLogo, removeCompanyLogo } = useAuth();
+  const { user, company, updateProfile, saveCompany, changePassword, uploadAvatar, removeAvatar, uploadCompanyLogo, removeCompanyLogo } = useAuth();
   const { showToast } = useNotification();
   const { theme, setTheme } = useTheme();
 

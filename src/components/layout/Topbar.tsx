@@ -7,7 +7,6 @@ import {
   Moon,
   Sun,
   Menu,
-  Check,
 } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';

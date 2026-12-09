@@ -2,7 +2,8 @@ import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { isInvalidApiKey, validDate } from './validation.mjs';
 import { fetchWithRetry } from './retry.mjs';
 import { selectDeclarations, combineClientMeetingCalls, getInstantReply, isReadOnlyRequest, extractCalendarClientName } from './toolSelection.mjs';
-import { BusinessRuleError, buildSystemInstruction, calendarInput, missingClientGuidance, validTimeZone } from './business.mjs';
+import { currentMonth, dateBR, financialTotals, periodLabel, resolveReadPeriod } from './periods.mjs';
+import { BusinessRuleError, buildSystemInstruction, calendarInput, missingClientGuidance } from './business.mjs';
 
 const allowedOrigins = new Set([
   'https://nexus-ai-sigma-sooty.vercel.app',
@@ -47,12 +48,12 @@ const automaticWriteTools = new Set<ToolName>([
 
 const declarations = [
   { name: 'create_client_and_meeting', description: 'Cadastra o cliente (se não existir) e agenda a reunião vinculada em uma única transação ao receber um pedido explícito. Nome, data e horário obrigatórios; se faltar algum dado, pergunte antes de chamar. Não peça confirmação adicional para esse pedido claro.', parameters: { type: 'OBJECT', properties: { name: { type: 'STRING' }, email: { type: 'STRING' }, phone: { type: 'STRING' }, title: { type: 'STRING' }, description: { type: 'STRING' }, event_date: { type: 'STRING' }, start_time: { type: 'STRING' } }, required: ['name','event_date','start_time'] } },
-  { name: 'get_clients', description: 'Consulta clientes cadastrados, opcionalmente por nome ou status.', parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' }, status: { type: 'STRING', description: 'Use Ativo como padrão; mapeie Em negociação para em_negociacao, Pendente para pendente e Inativo para inativo.', enum: ['ativo', 'em_negociacao', 'pendente', 'inativo'] } } } },
+  { name: 'get_clients', description: 'Consulta ou conta clientes cadastrados, opcionalmente por nome ou status. Omita o status para consultar todos.', parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' }, status: { type: 'STRING', description: 'Use Ativo como padrão; mapeie Em negociação para em_negociacao, Pendente para pendente e Inativo para inativo.', enum: ['ativo', 'em_negociacao', 'pendente', 'inativo'] } } } },
   { name: 'get_client', description: 'Consulta um cliente específico pelo nome ou UUID.', parameters: { type: 'OBJECT', properties: { query: { type: 'STRING' } }, required: ['query'] } },
   { name: 'get_projects', description: 'Consulta projetos da empresa.', parameters: { type: 'OBJECT', properties: { status: { type: 'STRING', enum: ['planejamento', 'em_andamento', 'pausado', 'concluido'] }, query: { type: 'STRING' } } } },
   { name: 'get_tasks', description: 'Consulta tarefas da empresa, incluindo as atrasadas.', parameters: { type: 'OBJECT', properties: { status: { type: 'STRING', enum: ['backlog', 'a_fazer', 'em_andamento', 'concluido'] }, pending_only: { type: 'BOOLEAN', description: 'Inclui todas as tarefas não concluídas; use para pendentes, sem filtrar status.' }, overdue_only: { type: 'BOOLEAN' }, query: { type: 'STRING' } } } },
-  { name: 'get_calendar_events', description: 'Consulta compromissos da agenda, podendo filtrar por data, título ou cliente.', parameters: { type: 'OBJECT', properties: { date: { type: 'STRING', description: 'Data no formato YYYY-MM-DD.' }, query: { type: 'STRING' }, client_name: { type: 'STRING' } } } },
-  { name: 'get_financial_transactions', description: 'Consulta receitas e despesas; use para responder perguntas financeiras.', parameters: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: ['receita', 'despesa'] }, status: { type: 'STRING', enum: ['pago', 'pendente', 'atrasado'] }, month: { type: 'STRING', description: 'Mês no formato YYYY-MM.' } } } },
+  { name: 'get_calendar_events', description: 'Consulta compromissos da agenda, podendo filtrar por data, título ou cliente.', parameters: { type: 'OBJECT', properties: { date: { type: 'STRING', description: 'Data no formato YYYY-MM-DD.' }, start_date: { type: 'STRING', description: 'Início inclusivo YYYY-MM-DD.' }, end_date: { type: 'STRING', description: 'Fim exclusivo YYYY-MM-DD.' }, query: { type: 'STRING' }, client_name: { type: 'STRING' } } } },
+  { name: 'get_financial_transactions', description: 'Consulta receitas, despesas, faturamento e saldo. Para totais use summary=true.', parameters: { type: 'OBJECT', properties: { type: { type: 'STRING', enum: ['receita', 'despesa'] }, status: { type: 'STRING', enum: ['pago', 'pendente', 'atrasado'] }, month: { type: 'STRING', description: 'Mês no formato YYYY-MM.' }, start_date: { type: 'STRING' }, end_date: { type: 'STRING', description: 'Fim exclusivo YYYY-MM-DD.' }, summary: { type: 'BOOLEAN' } } } },
   { name: 'get_dashboard_summary', description: 'Consulta indicadores consolidados da empresa.', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'get_my_day', description: 'Consulta tarefas atrasadas e de hoje, compromissos de hoje e lançamentos financeiros pendentes.', parameters: { type: 'OBJECT', properties: {} } },
   { name: 'get_clients_needing_attention', description: 'Lista clientes em negociação, pendentes e inativos que podem exigir acompanhamento.', parameters: { type: 'OBJECT', properties: {} } },
@@ -124,19 +125,34 @@ function canonicalJson(value: unknown): string {
   }
   return JSON.stringify(value) ?? 'null';
 }
+function normalizeIdempotencyArgs(tool: ToolName, args: Record<string, unknown>) {
+  if (tool !== 'create_client' || args.status !== 'ativo') return args;
+  // An omitted status creates an active client too.
+  const withoutDefaultStatus = { ...args };
+  delete withoutDefaultStatus.status;
+  return withoutDefaultStatus;
+}
+
 async function makeIdempotencyKey(companyId: string, userId: string, tool: ToolName, args: Record<string, unknown>) {
   const timeBucket = Math.floor(Date.now() / 120_000);
-  const material = `${companyId}:${userId}:${tool}:${timeBucket}:${canonicalJson(args)}`;
+  const material = `${companyId}:${userId}:${tool}:${timeBucket}:${canonicalJson(normalizeIdempotencyArgs(tool, args))}`;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
   return b64url(new Uint8Array(digest));
 }
 
 async function findRecentDuplicate(db: SupabaseClient, companyId: string, userId: string, tool: ToolName, args: Record<string, unknown>) {
   const since = new Date(Date.now() - 2 * 60_000).toISOString();
-  const { data, error } = await db.from('ai_action_logs').select('id,status,result,created_at')
+  const query = db.from('ai_action_logs').select('id,status,result,created_at,parameters')
     .eq('company_id', companyId).eq('user_id', userId).eq('tool_name', tool)
-    .contains('parameters', args).in('status', ['pending_confirmation', 'success', 'failed'])
-    .gte('created_at', since).order('created_at', { ascending: false }).limit(1).maybeSingle();
+    .in('status', ['pending_confirmation', 'success', 'failed'])
+    .gte('created_at', since).order('created_at', { ascending: false });
+  if (tool === 'create_client' && typeof args.name === 'string') {
+    const { data, error } = await query.contains('parameters', { name: args.name }).limit(50);
+    if (error) throw error;
+    const expected = canonicalJson(normalizeIdempotencyArgs(tool, args));
+    return data?.find(row => row.parameters && canonicalJson(normalizeIdempotencyArgs(tool, row.parameters)) === expected) ?? null;
+  }
+  const { data, error } = await query.contains('parameters', args).limit(1).maybeSingle();
   if (error) throw error;
   return data;
 }
@@ -152,6 +168,23 @@ async function fetchAllRows(query: any, maxRows = 10_000) {
     if (!data?.length || rows.length >= total || data.length < 1000) break;
   }
   return { rows, total, truncated: total > rows.length };
+}
+
+function readPeriod(args: Record<string, unknown>) {
+  if (args.start_date === undefined && args.end_date === undefined) return null;
+  const { start_date: start, end_date: end } = args;
+  if (typeof start !== 'string' || typeof end !== 'string' || !validDate(start) || !validDate(end) || start >= end) {
+    throw new BusinessRuleError('Informe um período válido, com a data inicial anterior à data final.');
+  }
+  return { start, end };
+}
+
+function filterFinancialPeriod(query: any, { start, end }: { start: string; end: string }) {
+  return query.or([
+    `and(status.eq.pago,payment_date.gte.${start},payment_date.lt.${end})`,
+    `and(status.eq.pago,payment_date.is.null,due_date.gte.${start},due_date.lt.${end})`,
+    `and(status.neq.pago,due_date.gte.${start},due_date.lt.${end})`,
+  ].join(','));
 }
 
 async function findClientId(db: SupabaseClient, companyId: string, query: unknown) {
@@ -239,8 +272,9 @@ async function prepareResolvedAction(db: SupabaseClient, companyId: string, tool
   if (found.error) throw found.error;
   if (!found.data?.length) throw new BusinessRuleError(`Não encontrei esse registro em ${target.table}. Consulte a lista e informe o nome ou identificador.`);
   if (found.data.length > 1) throw new BusinessRuleError('Encontrei mais de um registro compatível. Informe o nome completo ou UUID para evitar alterar o item errado.');
-  args[target.key] = found.data[0].id;
-  args.query = found.data[0][target.column];
+  const row = found.data[0] as unknown as Record<string, string>;
+  args[target.key] = row.id;
+  args.query = row[target.column];
 }
 
 async function executeTool(db: SupabaseClient, companyId: string, userId: string, tool: ToolName, args: Record<string, unknown>, timeZone = 'America/Sao_Paulo') {
@@ -249,10 +283,15 @@ async function executeTool(db: SupabaseClient, companyId: string, userId: string
   let table = '';
   switch (tool) {
     case 'get_clients': {
-      table = 'clients'; let q = db.from(table).select('id,name,company_name,email,phone,status,total_revenue,last_interaction').eq('company_id', companyId).order('name').limit(50);
+      table = 'clients';
+      let q = args.count_only === true
+        ? db.from(table).select('id', { count: 'exact', head: true }).eq('company_id', companyId)
+        : db.from(table).select('id,name,company_name,email,phone,status,total_revenue,last_interaction').eq('company_id', companyId).order('name').limit(50);
       if (args.status) q = q.eq('status', args.status);
       if (query) q = q.ilike('name', `%${query.replaceAll('%', '\\%').replaceAll('_', '\\_')}%`);
-      const result = await q; if (result.error) throw result.error; data = result.data;
+      const result = await q; if (result.error) throw result.error;
+      if (args.count_only === true && result.count == null) throw new Error('Contagem de clientes indisponível.');
+      data = args.count_only === true ? { count: result.count } : result.data;
       break;
     }
     case 'get_client': {
@@ -297,37 +336,52 @@ async function executeTool(db: SupabaseClient, companyId: string, userId: string
       const result = await q; if (result.error) throw result.error; data = result.data; break;
     }
     case 'get_calendar_events': {
-      table = 'calendar_events'; let q = db.from(table).select('id,title,description,event_type,event_date,start_time,duration_minutes,location,status,client_id,user_id').eq('company_id', companyId).neq('status', 'cancelado').order('event_date').order('start_time').limit(100);
-      if (args.date) { if (!validDate(args.date)) fail('Informe a data no formato YYYY-MM-DD.'); q = q.eq('event_date', args.date); }
+      table = 'calendar_events'; let q = db.from(table).select('id,title,description,event_type,event_date,start_time,duration_minutes,location,status,client_id,user_id').eq('company_id', companyId).neq('status', 'cancelado').order('event_date').order('start_time').order('id').limit(100);
+      const period = readPeriod(args);
+      if (period) q = q.gte('event_date', period.start).lt('event_date', period.end);
+      else if (args.date) {
+        if (!validDate(args.date)) fail('Informe a data no formato YYYY-MM-DD.');
+        q = q.eq('event_date', args.date);
+      }
+      if (args.event_type) q = q.eq('event_type', args.event_type);
       if (query) q = q.ilike('title', `%${query.replaceAll('%', '\\%').replaceAll('_', '\\_')}%`);
       if (args.client_name) { const client = await findClientId(db, companyId, args.client_name); if (!client) throw new BusinessRuleError(missingClientGuidance(args.client_name)); q = q.eq('client_id', client.id); }
       const result = await q; if (result.error) throw result.error; data = result.data; break;
     }
     case 'get_financial_transactions': {
-      table = 'financial_transactions'; let q = db.from(table).select('id,type,description,amount,category,due_date,payment_date,payment_method,status,client_id', { count: 'exact' }).eq('company_id', companyId).order('due_date', { ascending: false });
-      if (args.type) q = q.eq('type', args.type); if (args.status) q = q.eq('status', args.status);
-      if (args.month !== undefined && (typeof args.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(args.month))) fail('Informe o mês no formato YYYY-MM.');
-      if (typeof args.month === 'string') {
-        const monthStart = new Date(`${args.month}-01T00:00:00Z`);
-        if (!Number.isNaN(monthStart.getTime())) {
-          const nextMonth = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
-          q = q.gte('due_date', `${args.month}-01`).lt('due_date', nextMonth);
-        }
+      table = 'financial_transactions';
+      let period = readPeriod(args);
+      if (!period && args.month !== undefined) {
+        if (typeof args.month !== 'string' || !validDate(args.month + '-01')) fail('Informe o mês no formato YYYY-MM.');
+        period = currentMonth(args.month + '-01');
       }
-      const result = await fetchAllRows(q); data = { rows: result.rows.slice(0, 100), count: result.total, totalAmount: result.rows.reduce((sum: number, row: any) => sum + Number(row.amount || 0), 0), truncated: result.truncated || result.rows.length > 100 }; break;
+      if (!period && args.summary === true && args.current_balance !== true) period = currentMonth(saoPauloDate(timeZone));
+      let q = db.from(table).select('id,type,description,amount,category,due_date,payment_date,payment_method,status,client_id', { count: 'exact' })
+        .eq('company_id', companyId).order('due_date', { ascending: false }).order('id');
+      if (args.type) q = q.eq('type', args.type);
+      if (args.status) q = q.eq('status', args.status);
+      if (period) q = filterFinancialPeriod(q, period);
+      const result = await fetchAllRows(q);
+      data = {
+        rows: result.rows.slice(0, 100),
+        count: result.total,
+        totalAmount: result.rows.reduce((sum, row) => sum + Number(row.amount), 0),
+        truncated: result.truncated,
+        period,
+        ...(args.summary === true ? { summary: financialTotals(result.rows) } : {}),
+      };
+      break;
     }
     case 'get_dashboard_summary': {
-      const month = saoPauloDate(timeZone).slice(0, 7);
-      const monthStart = `${month}-01`;
-      const nextMonth = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 1)).toISOString().slice(0, 10);
-      const [clients, projects, tasks, events] = await Promise.all([
+      const period = currentMonth(saoPauloDate(timeZone));
+      const [clients, projects, tasks, events, finances] = await Promise.all([
         db.from('clients').select('id,status', { count: 'exact' }).eq('company_id', companyId),
         db.from('projects').select('id,status', { count: 'exact' }).eq('company_id', companyId),
         db.from('tasks').select('id,status,due_date', { count: 'exact' }).eq('company_id', companyId),
         db.from('calendar_events').select('id,event_date', { count: 'exact' }).eq('company_id', companyId).eq('event_date', saoPauloDate(timeZone)).neq('status', 'cancelado'),
+        fetchAllRows(filterFinancialPeriod(db.from('financial_transactions').select('type,amount,status', { count: 'exact' }).eq('company_id', companyId).eq('status', 'pago').order('id'), period)),
       ]);
       const error = clients.error || projects.error || tasks.error || events.error; if (error) throw error;
-      const finances = await fetchAllRows(db.from('financial_transactions').select('type,amount,status,payment_date', { count: 'exact' }).eq('company_id', companyId).eq('status', 'pago').gte('payment_date', monthStart).lt('payment_date', nextMonth));
       const rows = finances.rows || [];
       data = {
         activeClients: (clients.data || []).filter((x) => x.status === 'ativo').length,
@@ -571,8 +625,8 @@ const clientStatusText = (status: unknown) => ({
   ativo: 'Ativo', em_negociacao: 'Em negociação', pendente: 'Pendente', inativo: 'Inativo',
 }[String(status)] || 'Inativo');
 
-function describe(tool: ToolName, result: any) {
-  if (tool === 'create_client_and_meeting') return `${result.data.client.created ? 'Cliente cadastrado' : 'Cliente existente reutilizado'}: ${result.data.client.name}. Reunião gravada em ${result.data.event.event_date} às ${result.data.event.start_time}, vinculada ao cliente.`;
+function describe(tool: ToolName, result: any, args: Record<string, unknown> = {}) {
+  if (tool === 'create_client_and_meeting') return `${result.data.client.created ? 'Cliente cadastrado' : 'Cliente existente reutilizado'}: ${result.data.client.name}. Reunião gravada em ${dateBR(result.data.event.event_date)} às ${result.data.event.start_time.slice(0, 5)}, vinculada ao cliente.`;
   if (tool === 'delete_project') return `Projeto ${result.data?.name || ''} excluído com sucesso.`;
   if (tool === 'delete_client') return `Cliente ${result.data?.name || ''} excluído com sucesso.`;
   if (tool === 'delete_task') return `Tarefa ${result.data?.title || ''} excluída com sucesso.`;
@@ -580,21 +634,49 @@ function describe(tool: ToolName, result: any) {
   if (tool === 'delete_document') return `Documento ${result.data?.title || ''} excluído com sucesso.${result.data?.fileCleanupPending ? ' O arquivo associado ainda precisa ser removido pelo administrador.' : ''}`;
   if (tool.startsWith('get_')) {
     if (tool === 'get_client' && result.data?.found === false) return result.data.guidance;
+    if (tool === 'get_clients' && args.count_only === true) return result.data.count === 0 ? 'Não encontrei clientes com esses critérios.' : `Total de clientes cadastrados: ${result.data.count}.`;
     if (tool === 'get_dashboard_summary') {
       const value = result.data;
-      return `Resumo atualizado da empresa:\n• Clientes ativos: ${value.activeClients}\n• Projetos em andamento: ${value.activeProjects}\n• Tarefas pendentes: ${value.pendingTasks} (${value.overdueTasks} atrasadas)\n• Compromissos hoje: ${value.todayAppointments}\n• Receitas pagas no mês: R$ ${Number(value.monthRevenue).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}\n• Despesas pagas no mês: R$ ${Number(value.monthExpenses).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}${value.financialTotalsTruncated ? '\nObservação: o cálculo considera até 10.000 registros.' : ''}`;
+      const monthBalance = Number(value.monthRevenue) - Number(value.monthExpenses);
+      return `Resumo atualizado da empresa:\n• Clientes ativos: ${value.activeClients}\n• Projetos em andamento: ${value.activeProjects}\n• Tarefas pendentes: ${value.pendingTasks} (${value.overdueTasks} atrasadas)\n• Compromissos hoje: ${value.todayAppointments}\n• Saldo de caixa no mês: R$ ${monthBalance.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}\n• Receitas pagas no mês: R$ ${Number(value.monthRevenue).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}\n• Despesas pagas no mês: R$ ${Number(value.monthExpenses).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}${value.financialTotalsTruncated ? '\nObservação: o cálculo considera até 10.000 registros.' : ''}`;
     }
     if (tool === 'get_my_day') {
       const value = result.data;
       return `Visão de hoje:\nTarefas atrasadas ou para hoje (${value.overdueOrTodayTasks.length}): ${value.overdueOrTodayTasks.map((row: any) => row.title).join(', ') || 'nenhuma'}.\nCompromissos de hoje (${value.todaysAppointments.length}): ${value.todaysAppointments.map((row: any) => `${row.title} às ${row.start_time}`).join(', ') || 'nenhum'}.\nPendências financeiras vencidas ou para hoje (${value.dueFinancialTransactions.length}): ${value.dueFinancialTransactions.map((row: any) => `${row.description} — R$ ${Number(row.amount).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`).join(', ') || 'nenhuma'}.`;
     }
     const list = Array.isArray(result.data) ? result.data : [];
+    if (tool === 'get_calendar_events' && !list.length) {
+      const date = typeof args.date === 'string' && validDate(args.date)
+        ? args.date.split('-').reverse().join('/')
+        : undefined;
+      const filter = clean(args.query) || clean(args.client_name) ? ' com esses filtros' : '';
+      const period = readPeriod(args);
+      if (period || date) return 'Você não tem compromissos agendados para ' + (period ? periodLabel(period) : date) + filter + '.';
+      return 'Não encontrei compromissos na Agenda' + filter + '.';
+    }
     if (!list.length && tool !== 'get_financial_transactions') return 'Não encontrei registros com esses critérios.';
     if (tool === 'get_financial_transactions') {
       const rows = Array.isArray(result.data?.rows) ? result.data.rows : list;
+      const money = (value: number) => value.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+      const label = result.data?.period ? periodLabel(result.data.period) : '';
+      if (result.data?.count === 0) return 'Não encontrei lançamentos financeiros' + (label ? ' no período de ' + label : ' com esses critérios') + '.';
+      if (result.data?.summary) {
+        const { billed, received, receivables, expenses, payables, balance } = result.data.summary;
+        if (result.data.truncated) return 'A consulta excedeu o limite de lançamentos para calcular os totais com precisão. Informe um período menor.';
+        if (args.current_balance === true) return `Saldo atual de caixa: ${money(balance)}.`;
+        return [
+          `Período de ${label}.`,
+          `• Faturamento registrado: ${money(billed)}`,
+          `• Receitas recebidas: ${money(received)}`,
+          `• Receitas pendentes: ${money(receivables)}`,
+          `• Despesas pagas: ${money(expenses)}`,
+          `• Despesas pendentes: ${money(payables)}`,
+          `• Resultado de caixa: ${money(balance)}`,
+        ].join('\n');
+      }
       const total = Number(result.data?.totalAmount ?? rows.reduce((sum: number, row: any) => sum + Number(row.amount || 0), 0));
       const count = Number(result.data?.count ?? rows.length);
-      return `Encontrei ${count} lançamento(s), totalizando R$ ${total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}${result.data?.truncated ? ' (a soma considera até 10.000 registros)' : ''}.${rows.length ? `\n${rows.slice(0, 30).map((row: any) => `• ${row.type === 'receita' ? 'Receita' : 'Despesa'}: ${row.description} — R$ ${Number(row.amount).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (${row.status}, vencimento ${row.due_date})`).join('\n')}` : ''}`;
+      return `Encontrei ${count} lançamento(s), totalizando R$ ${total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}${result.data?.truncated ? ' (a soma considera até 10.000 registros)' : ''}.${rows.length ? `\n${rows.slice(0, 30).map((row: any) => `• ${row.type === 'receita' ? 'Receita' : 'Despesa'}: ${row.description} — R$ ${Number(row.amount).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} (${row.status}, vencimento ${dateBR(row.due_date)})`).join('\n')}` : ''}`;
     }
     const lines = list.map((row: any) => {
       if (tool === 'get_clients') return `• ${row.name}${row.company_name ? ` — ${row.company_name}` : ''} (${clientStatusText(row.status)})${row.email ? ` • ${row.email}` : ''}`;
@@ -603,7 +685,7 @@ function describe(tool: ToolName, result: any) {
       if (tool === 'get_documents') return `• ${row.title} — ${row.category}${row.file_size ? ` • ${row.file_size}` : ''} (${row.status})`;
       if (tool === 'get_projects') return `• ${row.name} — ${row.status}, ${row.progress || 0}%${row.due_date ? ` • prazo ${row.due_date}` : ''}`;
       if (tool === 'get_tasks') return `• ${row.title} — ${row.status}, prioridade ${row.priority}${row.due_date ? ` • prazo ${row.due_date}` : ''}`;
-      if (tool === 'get_calendar_events') return `• ${row.title} — ${row.event_date} às ${row.start_time} (${row.status})`;
+      if (tool === 'get_calendar_events') return `• ${row.title} — ${dateBR(row.event_date)} às ${row.start_time?.slice(0, 5)} (${row.status})`;
       return `• ${row.title}`;
     });
     return `Encontrei ${list.length} registro(s):\n${lines.join('\n')}`;
@@ -616,23 +698,21 @@ function describe(tool: ToolName, result: any) {
   if (tool === 'create_task') return `Tarefa ${item?.title || ''} criada com sucesso.`;
   if (tool === 'update_task') return `Tarefa ${item?.title || ''} atualizada com sucesso.`;
   if (tool === 'complete_task') return `Tarefa ${item?.title || ''} concluída com sucesso.`;
-  if (tool === 'create_calendar_event') return `Compromisso ${item?.title || ''} agendado para ${item?.event_date} às ${item?.start_time}.`;
-  if (tool === 'reschedule_calendar_event') return `Compromisso ${item?.title || ''} reagendado para ${item?.event_date} às ${item?.start_time}.`;
+  if (tool === 'create_calendar_event') return `Compromisso ${item?.title || ''} agendado para ${dateBR(item.event_date)} às ${item.start_time.slice(0, 5)}.`;
+  if (tool === 'reschedule_calendar_event') return `Compromisso ${item?.title || ''} reagendado para ${dateBR(item.event_date)} às ${item.start_time.slice(0, 5)}.`;
   if (tool === 'update_calendar_event') return `Compromisso ${item?.title || ''} atualizado com sucesso.`;
   if (tool === 'create_financial_transaction') return `Lançamento financeiro de R$ ${Number(item?.amount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} registrado com sucesso.`;
   if (tool === 'update_financial_transaction') return 'Lançamento financeiro atualizado com sucesso.';
-  if (tool === 'delete_financial_transaction') return 'Lançamento financeiro excluído com sucesso.';
   return `Ação concluída com sucesso: ${item?.name || item?.title || item?.description || 'registro'}.`;
 }
 
-async function geminiCall(apiKey: string, contents: unknown[], systemInstruction: string, signal: AbortSignal, allowTools = true) {
-  const selected = allowTools ? selectDeclarations(declarations, contents as any[]) : [];
+async function geminiCall(apiKey: string, contents: unknown[], systemInstruction: string, signal: AbortSignal, selected: typeof declarations = [], requireTool = false) {
   const response = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST', signal,
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     // In AUTO mode the model decides whether to answer or call a function.
     // Gemini only accepts allowedFunctionNames with ANY or VALIDATED modes.
-    body: JSON.stringify({ contents, systemInstruction: { parts: [{ text: systemInstruction }] }, ...(selected.length ? { tools: [{ functionDeclarations: selected }], toolConfig: { functionCallingConfig: { mode: 'AUTO' } } } : {}), generationConfig: { maxOutputTokens: 700, ...(model === 'gemini-3.1-flash-lite' ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {}) } }),
+    body: JSON.stringify({ contents, systemInstruction: { parts: [{ text: systemInstruction }] }, ...(selected.length ? { tools: [{ functionDeclarations: selected }], toolConfig: { functionCallingConfig: { mode: requireTool ? 'ANY' : 'AUTO' } } } : {}), generationConfig: { maxOutputTokens: 700, ...(model === 'gemini-3.1-flash-lite' ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {}) } }),
   }, {
     onRetry: (event) => console.warn('[gemini-retry]', JSON.stringify({ model, ...event })),
   });
@@ -716,7 +796,7 @@ Deno.serve(async (req: Request) => {
     if (profileError || !profile?.company_id) return json({ success: false, error: 'Não foi possível identificar a empresa deste usuário.' }, 403, origin);
     timings.profileMs = Math.round(performance.now() - profileStart);
     const body = await req.json();
-    const timeZone = validTimeZone(body.timeZone);
+    const timeZone = 'America/Sao_Paulo';
     const signal = AbortSignal.timeout(25_000);
 
     if (body.action === 'analyze_report') {
@@ -732,7 +812,7 @@ Deno.serve(async (req: Request) => {
       const contents = [{ role: 'user', parts: [{ text: `Analise os dados reais filtrados abaixo para gerar um resumo gerencial breve em português brasileiro. Use somente números presentes neste JSON, não estime dados ausentes, não invente causas ou comparações. Separe fatos observados de recomendações e informe quando não houver base suficiente. A análise é somente consultiva: não solicite nem execute alterações.\n\n${serialized}` }] }];
       const instruction = 'Você é o Nexus AI, assistente de Business Intelligence. Sua tarefa nesta chamada é somente analisar o resumo estruturado de indicadores fornecido pelo próprio sistema. Não há ferramentas de consulta ou escrita disponíveis; use exclusivamente os dados recebidos. Não trate receitas pendentes como caixa recebido, nem despesas pendentes como pagas. Chame o resultado de caixa, não de lucro contábil. Identifique atrasos, despesas relevantes, produtividade e recomendações apenas quando os dados sustentarem isso. Responda de forma concisa com: Resumo executivo, Análise financeira, Produtividade, Alertas e Recomendações. Se um grupo não tiver dados, diga isso explicitamente.';
       const analysisStart = performance.now();
-      const response = await geminiCall(apiKey, contents, instruction, signal, false);
+      const response = await geminiCall(apiKey, contents, instruction, signal);
       timings.geminiMs = Math.round(performance.now() - analysisStart);
       const candidate = response.candidates?.[0];
       if (!candidate || candidate.finishReason === 'SAFETY') return respond({ success: false, error: 'Não foi possível gerar a análise com esses dados.' }, 422);
@@ -798,28 +878,39 @@ Deno.serve(async (req: Request) => {
       'ai-assistant': 'assistente', reports: 'relatórios', architecture: 'arquitetura', settings: 'configurações',
     };
     const pageLabel = typeof body.pageContext === 'string' ? pageContextLabels[body.pageContext] : undefined;
-    const currentMessage = pageLabel
-      ? `Contexto da tela atual: ${pageLabel}. Use esse contexto para priorizar a resposta e consulte ou altere apenas dados autorizados para este usuário.\n\n${body.message.trim()}`
-      : body.message.trim();
-    const contents = [...safeHistory.filter((m: any) => m.role === 'user' || m.role === 'model'), { role: 'user', parts: [{ text: currentMessage }] }];
-    const system = buildSystemInstruction(companyResult.data.name, saoPauloDate(timeZone), timeZone);
+    const requestMessage = body.message.trim();
+    const selected: typeof declarations = selectDeclarations(declarations, [], requestMessage);
+    const readOnly = isReadOnlyRequest(requestMessage);
+    const focusedRead = readOnly && selected.length > 0 && selected.length < declarations.filter(item => item.name.startsWith('get_')).length;
+    const needsHistory = /\b(?:ess[aeo]s?|aquel[aeo]s?|del[ae]s?|mesm[oa]s?|anterior|tamb[eé]m)\b/i.test(requestMessage);
+    const contents = [...(focusedRead && !needsHistory ? [] : safeHistory), { role: 'user', parts: [{ text: requestMessage }] }];
+    const today = saoPauloDate(timeZone);
+    const period = resolveReadPeriod(requestMessage, today);
+    if (focusedRead && period?.invalid) return respond({ success: true, status: 'needs_clarification', text: 'Informe uma data ou um período válido.' }, 200);
+    const normalized = requestMessage.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const countClients = readOnly && /\b(?:quantos clientes|total de clientes|numero de clientes|quantidade de clientes)\b/.test(normalized);
+    const financeSummary = readOnly && /\b(?:quanto|fatur\w*|saldo|lucro|prejuizo|balanco|resumo|total)\b/.test(normalized);
+    const system = buildSystemInstruction(companyResult.data.name, today, timeZone)
+      + '\nA última mensagem do usuário define a operação. Use mensagens anteriores apenas para resolver referências explícitas. Nunca copie resultados ou filtros de uma consulta anterior para uma nova pergunta.'
+      + (pageLabel ? '\nA tela aberta é ' + pageLabel + '. Use essa informação somente se a mensagem atual não indicar o módulo.' : '')
+      + (focusedRead && period && 'start' in period ? '\nPeríodo explícito: de ' + period.start + ' inclusive até ' + period.end + ' exclusive.' : '');
     const geminiStart = performance.now();
     let response: any;
-    try { response = await geminiCall(apiKey, contents, system, signal); }
+    try { response = await geminiCall(apiKey, contents, system, signal, selected, focusedRead && selected.length === 1 && !needsHistory); }
     finally { timings.geminiMs = Math.round(performance.now() - geminiStart); }
     const candidate = response.candidates?.[0];
     const parts = candidate?.content?.parts || [];
     if (!candidate || candidate.finishReason === 'SAFETY') return respond({ success: false, error: 'Reformule a solicitação para que eu possa ajudar.' }, 422);
     const calls = parts.map((part: any) => part.functionCall).filter(Boolean);
     if (!calls.length) {
+      if (readOnly) return respond({ success: true, status: 'needs_clarification', text: 'Não consegui identificar a consulta a realizar. Informe o módulo e, se aplicável, o período.' }, 200);
       const text = parts.filter((part: any) => !part.thought).map((part: any) => part.text || '').join('').trim();
       if (!text) return respond({ success: false, error: 'O Gemini não retornou uma resposta utilizável.' }, 502);
       return respond({ success: true, text }, 200);
     }
-    const parsedCalls = calls.map((call: any) => ({tool: call.name as ToolName, args: call.args}));
+    const parsedCalls = calls.map((call: any) => ({tool: call.name as ToolName, args: call.args ?? {}}));
     if (parsedCalls.some(({tool,args}: any) => !toolNames.includes(tool) || !args || typeof args !== 'object' || Array.isArray(args))) return respond({success:false,error:'O assistente solicitou uma operação não autorizada.'},422);
-    const requestMessage = String(body.message || '');
-    const allowedTools = new Set(selectDeclarations(declarations, contents as any[]).map((item) => item.name));
+    const allowedTools = new Set(selected.map((item) => item.name));
     if (parsedCalls.some(({tool}: any) => !allowedTools.has(tool))) {
       return respond({ success: true, status: 'needs_clarification', text: 'Não consegui relacionar a resposta à sua solicitação atual. Reformule o pedido para eu consultar ou alterar o registro correto.' }, 200);
     }
@@ -828,10 +919,39 @@ Deno.serve(async (req: Request) => {
       return respond({ success: true, status: 'needs_clarification', text: 'Entendi que você pediu uma consulta. Não alterei nenhum registro; tente reformular a pergunta indicando o cliente, projeto ou período.' }, 200);
     }
     const calendarClientName = extractCalendarClientName(requestMessage);
-    if (calendarClientName) {
-      for (const call of parsedCalls) {
-        if (call.tool === 'get_calendar_events') call.args.client_name = calendarClientName;
+    for (const call of parsedCalls) {
+      if (call.tool === 'get_calendar_events' || call.tool === 'get_financial_transactions') {
+        if (period && 'start' in period) {
+          call.args.start_date = period.start;
+          call.args.end_date = period.end;
+        }
       }
+      if (call.tool === 'get_calendar_events') {
+        if (calendarClientName) call.args.client_name = calendarClientName;
+        if (/\breuni(?:ao|oes)\b/.test(normalized)) call.args.event_type = 'reuniao';
+      }
+      if (call.tool === 'get_financial_transactions' && financeSummary) {
+        call.args.summary = true;
+        if (/\b(?:fatur\w*|saldo|lucro|prejuizo|balanco)\b/.test(normalized)) {
+          delete call.args.type;
+          delete call.args.status;
+        }
+        if (!period && /\bsaldo (?:atual|de caixa)\b/.test(normalized)) {
+          delete call.args.month;
+          delete call.args.start_date;
+          delete call.args.end_date;
+          call.args.current_balance = true;
+          call.args.status = 'pago';
+        }
+      }
+      if (call.tool === 'get_clients' && countClients) {
+        call.args.count_only = true;
+        if (/^(?:quantos clientes temos|qual (?:e )?o total de clientes)[?.!]*$/.test(normalized)) {
+          delete call.args.status;
+          delete call.args.query;
+        }
+      }
+      if (call.tool === 'get_tasks' && /\bpendentes?\b/.test(normalized)) call.args.pending_only = true;
     }
     const databaseStart = performance.now();
     if (writes.length) {
@@ -893,7 +1013,7 @@ Deno.serve(async (req: Request) => {
     timings.databaseMs=Math.round(performance.now()-databaseStart);
     const missing=results.find(({tool,result}:any)=>tool==='get_client'&&result.data?.found===false);
     if(missing)return respond({success:true,status:'needs_clarification',text:missing.result.data.guidance},200);
-    return respond({success:true,text:results.map(({tool,result}:any)=>describe(tool,result)).join('\n\n')},200);
+    return respond({success:true,text:results.map(({tool,args,result}:any)=>describe(tool,result,args)).join('\n\n')},200);
   } catch (error: any) {
     if (error instanceof BusinessRuleError) return respond({ success: true, status: 'needs_clarification', text: error.message }, 200);
     const timedOut = error?.name === 'AbortError' || error?.name === 'TimeoutError';
@@ -910,7 +1030,7 @@ Deno.serve(async (req: Request) => {
 
 function confirmationMessage(tool: ToolName, args: Record<string, any>) {
   const detail = tool === 'create_client_and_meeting'
-    ? `${args.existing_client_id ? 'usar o cliente existente' : 'cadastrar o cliente'} “${clean(args.name, 255)}” e agendar “${clean(args.title, 255)}” em ${clean(args.event_date, 10)} às ${clean(args.start_time, 5)}, com vínculo ao mesmo cliente. As duas ações serão gravadas juntas`
+    ? `${args.existing_client_id ? 'usar o cliente existente' : 'cadastrar o cliente'} “${clean(args.name, 255)}” e agendar “${clean(args.title, 255)}” em ${dateBR(clean(args.event_date, 10))} às ${clean(args.start_time, 5)}, com vínculo ao mesmo cliente. As duas ações serão gravadas juntas`
     : ['update_financial_transaction','delete_financial_transaction'].includes(tool)
       ? `${tool === 'delete_financial_transaction' ? 'exclusão do lançamento' : 'atualização do lançamento'} “${clean(args.query, 255)}”${args.amount !== undefined ? ` para R$ ${Number(args.amount).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : ''}${args.status ? `, status ${clean(args.status, 30)}` : ''}`
     : tool === 'delete_document'
@@ -922,7 +1042,7 @@ function confirmationMessage(tool: ToolName, args: Record<string, any>) {
     : tool === 'create_financial_transaction'
     ? `${args.type === 'receita' ? 'receita' : 'despesa'} de R$ ${Number(args.amount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })} — ${clean(args.description, 255)}, categoria ${clean(args.category, 100) || 'Outros'}, vencimento ${clean(args.due_date, 10)}${args.status === 'pago' ? ', marcado como pago' : ''}`
     : tool === 'create_calendar_event'
-      ? `compromisso “${clean(args.title, 255)}” em ${clean(args.event_date, 10)} às ${clean(args.start_time, 5)}${args.client_name ? `, vinculado ao cliente “${clean(args.client_name, 255)}”` : args.participant_name ? `, com “${clean(args.participant_name, 255)}”, sem vínculo a cliente` : ', sem vínculo a cliente'}`
+      ? `compromisso “${clean(args.title, 255)}” em ${dateBR(clean(args.event_date, 10))} às ${clean(args.start_time, 5)}${args.client_name ? `, vinculado ao cliente “${clean(args.client_name, 255)}”` : args.participant_name ? `, com “${clean(args.participant_name, 255)}”, sem vínculo a cliente` : ', sem vínculo a cliente'}`
       : tool === 'create_task'
         ? `tarefa “${clean(args.title, 255)}” com prazo ${clean(args.due_date, 10)}`
         : tool === 'update_task'
@@ -934,7 +1054,7 @@ function confirmationMessage(tool: ToolName, args: Record<string, any>) {
     : tool === 'complete_task'
       ? `conclusão da tarefa “${clean(args.task_id_or_title, 255)}”`
       : tool === 'reschedule_calendar_event'
-        ? `reagendamento de “${clean(args.query, 255)}” para ${clean(args.new_date, 10)} às ${clean(args.new_start_time, 5)}`
+        ? `reagendamento de “${clean(args.query, 255)}” para ${dateBR(clean(args.new_date, 10))} às ${clean(args.new_start_time, 5)}`
         : tool === 'cancel_calendar_event'
           ? `cancelamento do compromisso “${clean(args.query, 255)}”`
           : tool === 'update_calendar_event'

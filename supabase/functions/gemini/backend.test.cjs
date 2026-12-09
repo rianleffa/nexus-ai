@@ -17,11 +17,11 @@ const backend = (async()=>{
   await fs.writeFile(file,ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText);
   return import(pathToFileURL(file).href+'?t='+Date.now());
 })();
-function readOnlyDb(rows){
+function readOnlyDb(rows,count){
   const calls=[];
   const db={calls,from(table){calls.push(['from',table]);const chain={};
-    for(const method of ['select','eq','neq','ilike','limit'])chain[method]=(...args)=>{calls.push([method,...args]);return chain;};
-    chain.then=(resolve,reject)=>Promise.resolve({data:rows,error:null}).then(resolve,reject);
+    for(const method of ['select','eq','neq','ilike','limit','order','gte','lt','or','range'])chain[method]=(...args)=>{calls.push([method,...args]);return chain;};
+    chain.then=(resolve,reject)=>Promise.resolve({data:rows,error:null,count}).then(resolve,reject);
     for(const method of ['insert','update','delete'])chain[method]=()=>assert.fail('Preflight must not mutate business data');
     return chain;
   }};return db;
@@ -101,8 +101,8 @@ test('destructive action preflight pins one tenant-scoped record and rejects amb
 
 test('recent identical actions are detected within the tenant and user scope',async()=>{
   const {findRecentDuplicate}=await backend;const calls=[];const row={id:'action-1',status:'success',result:{id:'client-1'}};
-  const db={from(table){calls.push(['from',table]);const q={};for(const name of ['select','eq','contains','in','gte','order','limit'])q[name]=(...args)=>{calls.push([name,...args]);return q;};q.maybeSingle=async()=>({data:row,error:null});return q;}};
-  assert.equal((await findRecentDuplicate(db,'company-a','user-a','create_client',{name:'João'})).id,'action-1');
+  const db={from(table){calls.push(['from',table]);const q={};for(const name of ['select','eq','contains','in','gte','order','limit'])q[name]=(...args)=>{calls.push([name,...args]);return q;};q.then=(resolve,reject)=>Promise.resolve({data:[{...row,id:'different-status',parameters:{name:'João',status:'pendente'}},{...row,parameters:{name:'João'}}],error:null}).then(resolve,reject);return q;}};
+  assert.equal((await findRecentDuplicate(db,'company-a','user-a','create_client',{name:'João',status:'ativo'})).id,'action-1');
   assert.ok(calls.some(c=>c[0]==='eq'&&c[1]==='company_id'&&c[2]==='company-a'));
   assert.ok(calls.some(c=>c[0]==='eq'&&c[1]==='user_id'&&c[2]==='user-a'));
   assert.ok(calls.some(c=>c[0]==='contains'&&c[1]==='parameters'));
@@ -126,4 +126,72 @@ test('financial category remains optional because the backend defaults it',async
   const {declarations}=await backend;const tool=declarations.find(item=>item.name==='create_financial_transaction');
   assert.deepEqual(tool.parameters.required,['type','description','amount','due_date']);
   assert.match(tool.parameters.properties.category.description,/Opcional/);
+});
+
+
+test('empty calendar queries report the queried date and keep filter context', async () => {
+  const { describe } = await backend;
+  const result = { data: [] };
+  assert.equal(describe('get_calendar_events', result, { date: '2026-12-08' }),
+    'Você não tem compromissos agendados para 08/12/2026.');
+  assert.equal(describe('get_calendar_events', result, { date: '2026-12-08', client_name: 'Cliente' }),
+    'Você não tem compromissos agendados para 08/12/2026 com esses filtros.');
+  assert.equal(describe('get_calendar_events', result), 'Não encontrei compromissos na Agenda.');
+});
+
+test('dashboard summary directly reports the monthly cash balance', async () => {
+  const { describe } = await backend;
+  const data = { activeClients: 0, activeProjects: 0, pendingTasks: 0, overdueTasks: 0,
+    todayAppointments: 0, monthRevenue: 137.19, monthExpenses: 39.27 };
+  assert.ok(describe('get_dashboard_summary', { data }).includes('Saldo de caixa no mês: R$ 97,92'));
+});
+
+test('omitting the active client status uses the same duplicate key', async () => {
+  const { makeIdempotencyKey } = await backend;
+  const key = args => makeIdempotencyKey('company-a', 'user-a', 'create_client', args);
+  const args = { name: 'Cliente de teste' };
+  assert.equal(await key(args), await key({ ...args, status: 'ativo' }));
+  assert.notEqual(await key(args), await key({ ...args, status: 'inativo' }));
+});
+
+test('financial reading scopes November to the tenant, uses cash dates, and separates totals', async () => {
+  const { executeTool, describe } = await backend;
+  const rows = [
+    { type: 'receita', status: 'pago', amount: '140.10' },
+    { type: 'receita', status: 'atrasado', amount: '59.90' },
+    { type: 'despesa', status: 'pago', amount: '35.00' },
+    { type: 'despesa', status: 'pendente', amount: '20.00' },
+  ];
+  const db = readOnlyDb(rows);
+  const args = { month: '2026-11', summary: true };
+  const result = await executeTool(db, 'tenant-a', 'user-a', 'get_financial_transactions', args);
+  assert.deepEqual(db.calls.filter(([method]) => method === 'from'), [['from', 'financial_transactions']]);
+  assert.ok(db.calls.some(call => call.join('/') === 'eq/company_id/tenant-a'));
+  const filter = db.calls.find(([method]) => method === 'or')[1];
+  assert.match(filter, /payment_date\.gte\.2026-11-01,payment_date\.lt\.2026-12-01/);
+  assert.match(filter, /payment_date\.is\.null,due_date\.gte\.2026-11-01,due_date\.lt\.2026-12-01/);
+  assert.match(filter, /status\.neq\.pago,due_date\.gte\.2026-11-01,due_date\.lt\.2026-12-01/);
+  assert.deepEqual(result.data.summary, { billed: 200, received: 140.10, receivables: 59.90, expenses: 35, payables: 20, balance: 105.10 });
+  assert.match(describe('get_financial_transactions', result, args), /Resultado de caixa: R\$\s105,10/);
+});
+
+test('calendar exact date uses a tenant-scoped interval and renders local dates and times', async () => {
+  const { executeTool, describe } = await backend;
+  const db = readOnlyDb([{ title: 'Reunião', event_date: '2026-12-09', start_time: '11:30:00', status: 'agendado' }]);
+  const args = { start_date: '2026-12-09', end_date: '2026-12-10', event_type: 'reuniao' };
+  const result = await executeTool(db, 'tenant-a', 'user-a', 'get_calendar_events', args);
+  for (const expected of [['eq','company_id','tenant-a'], ['gte','event_date','2026-12-09'], ['lt','event_date','2026-12-10'], ['eq','event_type','reuniao']]) {
+    assert.ok(db.calls.some(call => call.join('/') === expected.join('/')));
+  }
+  assert.match(describe('get_calendar_events', result, args), /09\/12\/2026 às 11:30/);
+});
+
+test('client count uses database cardinality instead of the list limit', async () => {
+  const { executeTool, describe } = await backend;
+  const db = readOnlyDb([], 71);
+  const args = { count_only: true };
+  const result = await executeTool(db, 'tenant-a', 'user-a', 'get_clients', args);
+  assert.equal(describe('get_clients', result, args), 'Total de clientes cadastrados: 71.');
+  assert.ok(db.calls.some(call => call.join('/') === 'eq/company_id/tenant-a'));
+  assert.ok(!db.calls.some(([method]) => method === 'limit'));
 });

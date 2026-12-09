@@ -153,3 +153,45 @@ test('slow Gemini attempts receive only one timeout retry',async()=>{
  await assert.rejects(fetchWithRetry('https://example.test',{signal:new AbortController().signal},{fetchImpl:async()=>{calls++;throw new DOMException('timeout','TimeoutError');},wait:async delay=>{delays.push(delay);}}),/timeout/);
  assert.equal(calls,2);assert.deepEqual(delays,[400]);
 });
+
+import { currentMonth, periodLabel, resolveReadPeriod } from './periods.mjs';
+
+test('each explicit turn routes independently of history and the open page', () => {
+  const groups = ['get_calendar_events', 'get_financial_transactions', 'get_clients', 'get_tasks', 'get_projects', 'get_documents', 'get_dashboard_summary', 'create_calendar_event'];
+  const declarations = groups.map(name => ({ name }));
+  const contents = [{ role: 'user', parts: [{ text: 'Agenda: próximas reuniões' }] }];
+  for (const [turn, expected] of [
+    ['Quais reuniões tenho amanhã?', 'get_calendar_events'],
+    ['Quanto faturamos no mês de novembro?', 'get_financial_transactions'],
+    ['Faturamento de novembro', 'get_financial_transactions'],
+    ['Quantos clientes temos?', 'get_clients'],
+    ['Quais tarefas estão pendentes?', 'get_tasks'],
+    ['Qual é meu saldo atual?', 'get_financial_transactions'],
+    ['Qto entrou no caixa esse mês?', 'get_financial_transactions'],
+    ['Quais reuniões tenho com esse cliente?', 'get_calendar_events'],
+    ['Mostre os documentos do projeto', 'get_documents'],
+  ]) {
+    assert.deepEqual(selectDeclarations(declarations, contents, turn).map(tool => tool.name), [expected]);
+    contents.push({ role: 'user', parts: [{ text: turn }] });
+  }
+  assert.ok(selectDeclarations(declarations, contents, 'E quanto temos?').every(tool => tool.name.startsWith('get_')));
+  assert.equal(extractCalendarClientName('Quais reuniões tenho com esse cliente amanhã?'), null);
+  assert.equal(extractCalendarClientName('Quais reuniões tenho com Marina nesta semana?'), 'Marina');
+});
+
+test('explicit Brazilian periods have exclusive upper bounds and cross year boundaries', () => {
+  const today = '2026-12-08';
+  for (const [phrase, start, end] of [
+    ['hoje', '2026-12-08', '2026-12-09'], ['amanhã', '2026-12-09', '2026-12-10'],
+    ['ontem', '2026-12-07', '2026-12-08'], ['esta semana', '2026-12-07', '2026-12-14'],
+    ['semana passada', '2026-11-30', '2026-12-07'], ['próxima semana', '2026-12-14', '2026-12-21'],
+    ['este mês', '2026-12-01', '2027-01-01'], ['mês passado', '2026-11-01', '2026-12-01'],
+    ['novembro', '2026-11-01', '2026-12-01'], ['dezembro de 2025', '2025-12-01', '2026-01-01'],
+    ['últimos 30 dias', '2026-11-09', '2026-12-09'], ['este ano', '2026-01-01', '2027-01-01'],
+    ['ano passado', '2025-01-01', '2026-01-01'], ['01/11/2026 a 30/11/2026', '2026-11-01', '2026-12-01'],
+  ]) assert.deepEqual(resolveReadPeriod(phrase, today), { start, end }, phrase);
+  assert.deepEqual(resolveReadPeriod('amanhã', '2026-12-31'), { start: '2027-01-01', end: '2027-01-02' });
+  assert.deepEqual(currentMonth('2027-01-02'), { start: '2027-01-01', end: '2027-02-01' });
+  assert.deepEqual(resolveReadPeriod('31/11/2026', today), { invalid: true });
+  assert.equal(periodLabel({ start: '2026-11-01', end: '2026-12-01' }), '01/11/2026 a 30/11/2026');
+});

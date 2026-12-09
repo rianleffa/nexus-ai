@@ -5,7 +5,7 @@ const waitForRetry = (ms, signal) => new Promise((resolve, reject) => {
  const timer = setTimeout(() => { signal.removeEventListener('abort',onAbort); resolve(); },ms);
  signal.addEventListener('abort',onAbort,{once:true});
 });
-export async function fetchWithRetry(url, options, {fetchImpl=fetch,wait=waitForRetry,attemptTimeoutMs=9000,onRetry=()=>{}}={}) {
+export async function fetchWithRetry(url, options, {fetchImpl=fetch,wait=waitForRetry,attemptTimeoutMs=9000,onRetry=(_event)=>{}}={}) {
  let timeoutRetries = 0;
  for (let attempt = 0; attempt < 3; attempt++) {
   options.signal.throwIfAborted();

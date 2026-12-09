@@ -704,15 +704,16 @@ class DataStore {
     return saved;
   }
 
-  public deleteClient(id: string): boolean {
-    const initialLen = this.clients.length;
-    this.clients = this.clients.filter((c) => c.id !== id);
-    if (this.clients.length !== initialLen) {
-      this.persist();
-      supabaseSync.syncClient('delete', { id });
-      return true;
-    }
-    return false;
+  public async deleteClient(id: string): Promise<boolean> {
+    const client = this.clients.find((entry) => entry.id === id);
+    if (!client) return false;
+    const companyId = this.company.id;
+    await supabaseSync.syncClient('delete', { id, company_id: companyId });
+    if (this.company.id !== companyId) return false;
+
+    this.clients = this.clients.filter((entry) => entry.id !== id);
+    this.persist();
+    return true;
   }
 
   // ----------------------------------------------------------------------------

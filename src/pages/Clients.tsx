@@ -51,6 +51,7 @@ export const Clients: React.FC<ClientsProps> = ({
   const [photo, setPhoto] = useState<File | null>();
   const [savingPhoto, setSavingPhoto] = useState(false);
   const photoLock = useRef(false);
+  const pendingClientDeletes = useRef(new Set<string>());
   const [clientDraft, setClientDraft] = useState({
     name: '',
     company_name: '',
@@ -164,7 +165,8 @@ export const Clients: React.FC<ClientsProps> = ({
   const pendingCount = clients.filter((c) => c.status === 'pendente').length;
   const inactiveCount = clients.filter((c) => c.status === 'inativo').length;
 
-  const handleDelete = (id: string, clientName: string) => {
+  const handleDelete = async (id: string, clientName: string) => {
+    if (pendingClientDeletes.current.has(id)) return;
     const hasLinkedRecords = [
       ...dataStore.getProjects(),
       ...dataStore.getTasks(),
@@ -176,10 +178,21 @@ export const Clients: React.FC<ClientsProps> = ({
       showToast('Este cliente possui registros vinculados. Altere o status para Inativo para preservar o histórico.', 'warning');
       return;
     }
-    if (confirm(`Tem certeza que deseja excluir o cliente ${clientName}?`)) {
-      dataStore.deleteClient(id);
+    if (!confirm(`Tem certeza que deseja excluir o cliente ${clientName}?`)) return;
+
+    pendingClientDeletes.current.add(id);
+    try {
+      const deleted = await dataStore.deleteClient(id);
+      if (!deleted) {
+        showToast('Cliente indisponível na lista atual.', 'warning');
+        return;
+      }
       showToast(`Cliente ${clientName} excluído.`, 'info');
-      if (selectedClient?.id === id) setSelectedClient(null);
+      setSelectedClient((current) => current?.id === id ? null : current);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Não foi possível excluir o cliente.', 'error');
+    } finally {
+      pendingClientDeletes.current.delete(id);
     }
   };
 

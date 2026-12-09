@@ -340,12 +340,17 @@ class SupabaseSyncService {
   // Clientes
   public async syncClient(action: 'upsert' | 'delete', client: Partial<Client> & { id: string }, photoChange?: { previousPath?: string | null }, confirmedWrite?: "create" | "edit") {
     if (!isSupabaseConfigured || !supabase) {
-      if (photoChange) throw new Error('O banco de dados em nuvem não está disponível.');
+      if (photoChange || action === 'delete') throw new Error('O banco de dados em nuvem não está disponível.');
       return;
     }
     try {
       if (action === 'delete') {
-        const { error } = await supabase.from('clients').delete().eq('id', client.id);
+        const { error } = await supabase.from('clients').delete()
+          .eq('id', client.id)
+          .eq('company_id', client.company_id!)
+          .select('id')
+          .abortSignal(AbortSignal.timeout(15_000))
+          .single();
         if (error) throw error;
       } else {
         const { data: authData, error: authError } = await supabase.auth.getUser();
@@ -402,6 +407,7 @@ class SupabaseSyncService {
       this.setStatus('connected');
     } catch (err) {
       this.setStatus('error');
+      if (action === 'delete') throw new Error('Não foi possível confirmar a exclusão do cliente. Atualize a lista antes de tentar novamente.', { cause: err });
       if (photoChange || confirmedWrite) throw new Error('Não foi possível confirmar a gravação do cliente. Atualize a lista antes de tentar novamente.');
       console.warn('[SupabaseSync] Erro ao sincronizar cliente:', err);
     }

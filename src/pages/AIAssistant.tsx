@@ -49,12 +49,14 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({
       const saved = JSON.parse(sessionStorage.getItem(conversationKey) || 'null');
       if (Array.isArray(saved) && saved.length) return saved
         .filter(m => ['user','assistant'].includes(m.sender))
-        .map(({ id, sender, content, timestamp, feedback, pendingConfirmation }) => ({
+        .map(({ id, sender, content, timestamp, feedback, pendingConfirmation, calendarActionId, calendarChoice }) => ({
           id,
           sender,
           content,
           timestamp,
           feedback,
+          calendarActionId,
+          calendarChoice,
           ...(pendingConfirmation?.confirmationToken ? {
             pendingConfirmation: {
               id: pendingConfirmation.id,
@@ -79,8 +81,8 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({
 
   useEffect(() => {
     try {
-      const safeMessages = messages.slice(-40).map(({ id, sender, content, timestamp, feedback, pendingConfirmation }) => ({
-        id, sender, content, timestamp, feedback,
+      const safeMessages = messages.slice(-40).map(({ id, sender, content, timestamp, feedback, pendingConfirmation, calendarActionId, calendarChoice }) => ({
+        id, sender, content, timestamp, feedback, calendarActionId, calendarChoice,
         ...(pendingConfirmation ? { pendingConfirmation } : {}),
       }));
       sessionStorage.setItem(conversationKey, JSON.stringify(safeMessages));
@@ -160,7 +162,7 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({
     try {
       const pending = messages.find((msg) => msg.pendingConfirmation?.id === confId)?.pendingConfirmation;
       if (!pending?.confirmationToken) throw new Error('Confirmação inválida ou expirada. Envie a solicitação novamente.');
-      const { message } = await AIService.executeConfirmed(pending.confirmationToken);
+      const { message, calendarActionId } = await AIService.executeConfirmed(pending.confirmationToken);
       
       confetti({
         particleCount: 50,
@@ -183,6 +185,7 @@ export const AIAssistant: React.FC<AIAssistantProps> = ({
             return {
               ...msg,
               content: message,
+              calendarActionId,
               pendingConfirmation: undefined,
               feedback: 'success',
             };

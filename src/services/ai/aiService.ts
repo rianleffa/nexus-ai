@@ -8,6 +8,8 @@ type AssistantResponse = {
   error?: string;
   status?: 'pending_confirmation' | 'success' | 'cancelled' | 'needs_clarification';
   pendingConfirmation?: ChatMessage['pendingConfirmation'];
+  calendarActionId?: string;
+  calendarChoice?: string;
 };
 
 const timestamp = () => formatTimeBR(new Date());
@@ -37,8 +39,16 @@ export class AIService {
     const priorHistory = history.at(-1)?.sender === 'user' && history.at(-1)?.content === text
       ? history.slice(0, -1)
       : history;
+    const lastUserMessage = history.at(-1);
+    const lastCalendarAction = priorHistory.findLast(message => message.sender === 'assistant' && message.calendarActionId);
+    const lastAssistant = priorHistory.findLast(message => message.sender === 'assistant');
     const response = await invokeAssistant({
       action: 'chat',
+      requestId: lastUserMessage?.sender === 'user' && lastUserMessage.content.trim() === text
+        ? lastUserMessage.id.replace(/^user-/, '')
+        : undefined,
+      calendarActionId: lastCalendarAction?.calendarActionId,
+      calendarChoice: lastAssistant?.calendarChoice,
       timeZone: 'America/Sao_Paulo',
       message: text,
       pageContext,
@@ -51,15 +61,17 @@ export class AIService {
       timestamp: timestamp(),
       content: response.text,
       pendingConfirmation: response.pendingConfirmation,
+      calendarActionId: response.calendarActionId,
+      calendarChoice: response.calendarChoice,
       feedback: response.status === 'success' ? 'success' : undefined,
     };
   }
 
-  public static async executeConfirmed(confirmationToken: string): Promise<{ message: string }> {
+  public static async executeConfirmed(confirmationToken: string): Promise<{ message: string; calendarActionId?: string }> {
     const response = await invokeAssistant({ action: 'confirm', confirmationToken });
     if (response.status === 'needs_clarification') throw new Error('Não foi possível concluir a operação. Tente novamente.');
     if (!response.text) throw new Error('Não foi possível concluir a operação. Tente novamente.');
-    return { message: response.text };
+    return { message: response.text, calendarActionId: response.calendarActionId };
   }
 
   public static async cancelConfirmation(confirmationToken: string): Promise<void> {

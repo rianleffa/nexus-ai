@@ -1,13 +1,18 @@
 // Reduce the schema sent to Gemini; fall back to all tools for ambiguous requests.
 const normalizeIntentText = (text) => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
+export function isMutationRequest(text) {
+ const normalized = normalizeIntentText(text);
+ return /\b(?:mude|mudar|troque|trocar|cadastre|cadastrar|crie|criar|adicione|adicionar|inclua|incluir|registre|registrar|lance|lancar|agende|agendar|marque|marcar|altere|alterar|atualize|atualizar|edite|editar|exclua|excluir|apague|apagar|cancele|cancelar|reagende|reagendar|remarque|remarcar|conclua|concluir)\b/.test(normalized);
+}
+
 export function isReadOnlyRequest(text) {
  const normalized = normalizeIntentText(text);
  const asksForInformation = /^(?:oi|ola|bom dia|boa tarde|boa noite)?\s*(?:quais?|quem|quando|onde|como|quanto|quantos|quantas|liste|listar|mostre|mostrar|consulte|consultar|verifique|verificar|resuma|resumir|me diga|me mostre|me informe)\b/.test(normalized)
   || /[?]\s*$/.test(normalized)
   || /^(?:faturamento|saldo|receitas|despesas|contas a (?:pagar|receber)|agenda|compromissos|reunioes|tarefas pendentes|qto|qnts?)\b/.test(normalized)
   || /\b(?:tenho|existem|esta[o]?|estao|ha|saldo|progresso)\b/.test(normalized) && /[?]|\b(?:quais?|quanto|quantos|quantas|resumo|saldo)\b/.test(normalized);
- const asksForMutation = /\b(?:cadastre|cadastrar|crie|criar|adicione|adicionar|inclua|incluir|registre|registrar|lance|lancar|agende|agendar|marque|marcar|altere|alterar|atualize|atualizar|edite|editar|exclua|excluir|apague|apagar|cancele|cancelar|reagende|reagendar|remarque|remarcar|conclua|concluir)\b/.test(normalized);
+ const asksForMutation = isMutationRequest(text);
  return asksForInformation && !asksForMutation;
 }
 
@@ -49,13 +54,14 @@ export function selectDeclarations(declarations, contents, requestMessage) {
   if (tasks.test(text)) return only(['get_tasks']);
   if (projects.test(text)) return only(['get_projects']);
   if (/\b(?:quantos clientes|total de clientes|numero de clientes|quantidade de clientes)\b/.test(text)) return only(['get_clients']);
+  if (clients.test(text) && /\b(?:cpf|cnpj|telefones?|e-mail|email|dados completos|detalhes)\b/.test(text)) return only(['get_client']);
   if (clients.test(text)) return only(['get_clients','get_client','get_clients_needing_attention']);
   if (reports.test(text)) return only(['get_dashboard_summary']);
   if (/\bmeu dia\b/.test(text)) return only(['get_my_day']);
   return declarations.filter(d => d.name.startsWith('get_'));
  }
  if (/cadast/.test(text) && /agend|reuni|marqu/.test(text)) return only(['create_client_and_meeting']);
- if (/reagend|remarc/.test(text)) return only(['reschedule_calendar_event']);
+ if (/reagend|remarc/.test(text) || (/\b(?:mude|mudar|troque|trocar|altere|alterar|atualize|atualizar)\b/.test(text) && (agenda.test(text) || /\bas\s+\d{1,2}(?:h|:|\b)/.test(text)))) return only(['reschedule_calendar_event']);
  if (/cancel/.test(text) && agenda.test(text)) return only(['cancel_calendar_event']);
  if (/agend|marqu|marcar/.test(text) && agenda.test(text)) return only(['create_calendar_event']);
  const groups = [

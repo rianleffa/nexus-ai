@@ -12,17 +12,21 @@ const backend = (async()=>{
   let source=(await fs.readFile(path.join(__dirname,'index.ts'),'utf8')).split('\nDeno.serve')[0];
   source=source.replace(/from 'npm:@supabase\/supabase-js@2'/,'from '+JSON.stringify(pathToFileURL(path.join(root,'node_modules/@supabase/supabase-js/dist/index.mjs')).href));
   source=source.replace(/from '\.\/(\w+\.mjs)'/g,(_,name)=>'from '+JSON.stringify(pathToFileURL(path.join(__dirname,name)).href));
-  source+='\nexport {executeTool,prepareCalendarAction,prepareResolvedAction,findRecentDuplicate,makeIdempotencyKey,describe,explicitlyUnlinkedMeeting,declarations,automaticWriteTools};';
+  source+='\nexport {executeTool,prepareCalendarAction,prepareResolvedAction,findRecentDuplicate,makeIdempotencyKey,describe,explicitlyUnlinkedMeeting,declarations,automaticWriteTools,resolveCalendarContext};';
   const file=path.join(os.tmpdir(),'nexus-gemini-backend-regression.mjs');
   await fs.writeFile(file,ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText);
   return import(pathToFileURL(file).href+'?t='+Date.now());
 })();
-function readOnlyDb(rows,count){
+function readOnlyDb(rows,count,allowUpdate=false){
   const calls=[];
   const db={calls,from(table){calls.push(['from',table]);const chain={};
     for(const method of ['select','eq','neq','ilike','limit','order','gte','lt','or','range'])chain[method]=(...args)=>{calls.push([method,...args]);return chain;};
     chain.then=(resolve,reject)=>Promise.resolve({data:rows,error:null,count}).then(resolve,reject);
-    for(const method of ['insert','update','delete'])chain[method]=()=>assert.fail('Preflight must not mutate business data');
+    chain.single=chain.maybeSingle=()=>Promise.resolve({data:rows[0]??null,count,error:null});
+    for(const method of ['insert','update','delete'])chain[method]=(...args)=>{
+      if (method !== 'update' || !allowUpdate) assert.fail('Preflight must not mutate business data');
+      calls.push([method,...args]);return chain;
+    };
     return chain;
   }};return db;
 }
@@ -194,4 +198,63 @@ test('client count uses database cardinality instead of the list limit', async (
   assert.equal(describe('get_clients', result, args), 'Total de clientes cadastrados: 71.');
   assert.ok(db.calls.some(call => call.join('/') === 'eq/company_id/tenant-a'));
   assert.ok(!db.calls.some(([method]) => method === 'limit'));
+});
+test('calendar reference is read from a successful action by this user and tenant', async () => {
+  const { resolveCalendarContext } = await backend;
+  const eventId = '99ffdba1-9abc-4d38-af95-cfcf12dd22ed';
+  const logId = '50eedba1-9abc-4d38-af95-cfcf12dd22ed';
+  const db = readOnlyDb([{ tool_name: 'create_client_and_meeting', result: { event: { id: eventId } } }]);
+  assert.equal(await resolveCalendarContext(db, 'tenant-a', 'user-a', logId), eventId);
+  assert.ok(db.calls.some(call => call.join('/') === 'eq/company_id/tenant-a'));
+  assert.ok(db.calls.some(call => call.join('/') === 'eq/user_id/user-a'));
+  assert.ok(db.calls.some(call => call.join('/') === 'eq/status/success'));
+});
+
+test('reagendamento por ID muda somente o horário e mantém o escopo da empresa', async () => {
+  const { executeTool, prepareCalendarAction } = await backend;
+  const id = '99ffdba1-9abc-4d38-af95-cfcf12dd22ed';
+  const args = { new_start_time: '21:00' };
+  const preflight = readOnlyDb([{ id, title: 'Reunião de teste' }]);
+  await prepareCalendarAction(preflight, 'tenant-a', 'reschedule_calendar_event', args, false, id);
+  assert.equal(args.event_id, id);
+  assert.ok(preflight.calls.some(call => call.join('/') === 'eq/id/' + id));
+  assert.ok(!preflight.calls.some(call => call[0] === 'ilike'));
+
+  const write = readOnlyDb([{ id, title: 'Reunião de teste', event_date: '2026-12-09', start_time: '21:00' }], 1, true);
+  assert.equal((await executeTool(write, 'tenant-a', 'user-a', 'reschedule_calendar_event', args)).data.event_date, '2026-12-09');
+  assert.deepEqual(write.calls.find(call => call[0] === 'update'), ['update', { start_time: '21:00' }]);
+  assert.ok(write.calls.filter(call => call.join('/') === 'eq/company_id/tenant-a').length === 2);
+});
+
+test('ambiguous calendar titles return candidates for selection and never write', async () => {
+  const { prepareCalendarAction } = await backend;
+  const results = [{ id: 'one', title: 'João', event_date: '2026-12-09', start_time: '14:00' },
+    { id: 'two', title: 'João', event_date: '2026-12-09', start_time: '14:00' }];
+  const result = readOnlyDb(results);
+  await assert.rejects(prepareCalendarAction(result, 'tenant-a', 'cancel_calendar_event', { query: 'João' }),
+    err => err.rows?.length === 2 && err.rows[0].id === 'one' && err.rows[1].id === 'two');
+});
+
+test('open receivables can cover all periods without classifying them as cash received', async () => {
+  const { executeTool, describe } = await backend;
+  const args = { summary: true, type: 'receita', metric: 'receivables', open_only: true };
+  const db = readOnlyDb([{ type: 'receita', status: 'pendente', amount: '900' }]);
+  const result = await executeTool(db, 'tenant-a', 'user-a', 'get_financial_transactions', args);
+  assert.equal(result.data.period, null);
+  assert.ok(db.calls.some(call => call.join('/') === 'neq/status/pago'));
+  assert.match(describe('get_financial_transactions', result, args), /Contas a receber:\*\* R\$\s900,00/);
+});
+
+test('financial settlement records today while preserving the payment date of already paid rows', async () => {
+  const { executeTool } = await backend;
+  const transaction_id = '99ffdba1-9abc-4d38-af95-cfcf12dd22ed';
+  const args = { status: 'pago', transaction_id };
+  const pending = readOnlyDb([{ status: 'pendente' }], 1, true);
+  await executeTool(pending, 'tenant-a', 'user-a', 'update_financial_transaction', args);
+  const payment = pending.calls.find(call => call[0] === 'update')[1];
+  const today = new Intl.DateTimeFormat('en-CA', {timeZone:'America/Sao_Paulo', year:'numeric',month:'2-digit',day:'2-digit'}).format();
+  assert.deepEqual(payment, { status: 'pago', payment_date: today });
+  const paid = readOnlyDb([{ status: 'pago' }], 1, true);
+  await executeTool(paid, 'tenant-a', 'user-a', 'update_financial_transaction', args);
+  assert.deepEqual(paid.calls.find(call => call[0] === 'update')[1], { status: 'pago' });
 });

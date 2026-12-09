@@ -306,4 +306,6 @@ export interface ChatMessage {
   timestamp: string;
   feedback?: 'success' | 'error';
   pendingConfirmation?: PendingConfirmation;
+  calendarActionId?: string;
+  calendarChoice?: string;
 }

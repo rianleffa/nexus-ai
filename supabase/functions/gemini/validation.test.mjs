@@ -195,3 +195,11 @@ test('explicit Brazilian periods have exclusive upper bounds and cross year boun
   assert.deepEqual(resolveReadPeriod('31/11/2026', today), { invalid: true });
   assert.equal(periodLabel({ start: '2026-11-01', end: '2026-12-01' }), '01/11/2026 a 30/11/2026');
 });
+
+test('uma alteração de horário de reunião nunca oferece criação de compromisso', () => {
+  const declarations = ['get_calendar_events','create_calendar_event','reschedule_calendar_event','update_calendar_event'].map(name => ({ name }));
+  for (const turn of ['Mude essa reunião para sexta às 16h.', 'Mude para as 21h.', 'Altere somente o horário do compromisso Agenda Alfa para as 21h.']) {
+    assert.equal(isReadOnlyRequest(turn), false);
+    assert.deepEqual(selectDeclarations(declarations, [], turn).map(tool => tool.name), ['reschedule_calendar_event']);
+  }
+});
